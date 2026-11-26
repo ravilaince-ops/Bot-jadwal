@@ -9,7 +9,7 @@ client = genai.Client(api_key=KEY_GEMINI)
 
 prompt = "Cari harga emas Antam hari ini, harga USD ke Rupiah, dan 3 berita terpenting Indonesia hari ini. Bikin ringkasan max 10 baris, gaya gaul, pake emoji, siap kirim WA."
 
-hasil = client.models.generate_content(model="gemini-3.8-flash", contents=prompt).text
+hasil = client.models.generate_content(model="gemini-2.5-flash", contents=prompt).text
 print(hasil)
 
 requests.post("https://api.fonnte.com/send",
