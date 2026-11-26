@@ -14,5 +14,5 @@ print(hasil)
 
 requests.post("https://api.fonnte.com/send",
   headers={"Authorization": TOKEN_FONNTE},
-  data={"6288994251464": NOMOR_LU, "message": f"☀️ LAPORAN PAGI BOS!\n\n{hasil}"})
+  data={"target": NOMOR_LU, "message": f"☀️ LAPORAN PAGI BOS!\n\n{hasil}"})
 print("Udah kekirim!")
