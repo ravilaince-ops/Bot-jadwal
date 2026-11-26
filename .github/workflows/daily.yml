@@ -2,12 +2,22 @@ name: Bot Pagi
 
 on:
   schedule:
-    - cron: "0 23,0-15 * * *"   # tiap jam, 06:00-22:00 WIB
+    - cron: "*/10 23,0-15 * * *"   # tiap 10 menit, 06:00-22:50 WIB
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "jam / kalender / ticker / berita / tips (kosong = otomatis)"
+        required: false
+        default: ""
+
+concurrency:
+  group: bot-pagi
+  cancel-in-progress: false
 
 jobs:
   kirim:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,3 +28,4 @@ jobs:
         env:
           TOKEN_FONNTE: ${{ secrets.TOKEN_FONNTE }}
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          MODE: ${{ github.event.inputs.mode }}
