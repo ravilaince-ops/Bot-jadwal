@@ -5,11 +5,16 @@ from google.genai import types
 
 TOKEN_FONNTE = os.environ["TOKEN_FONNTE"]
 KEY_GEMINI = os.environ["GEMINI_KEY"]
-NOMOR_LU = "62881027377325"
+NOMOR_LU = "62881036002044"
 
 WATCHLIST = ["BBCA", "BBRI", "BMRI", "TLKM", "ADRO"]
-MATA_UANG = ["USD", "GBP", "EUR", "JPY"]   # untuk kalender ekonomi
+MATA_UANG = ["USD", "GBP", "EUR", "JPY"]
 MODELS = ["gemini-3-flash-preview", "gemini-3-pro-preview", "gemini-3.8-flash"]
+
+# Instrumen yang dianalisa: (nama, simbol Yahoo)
+PANTAU = [("BTC", "BTC-USD"), ("GBPUSD", "GBPUSD=X"),
+          ("USD/IDR", "IDR=X"), ("IHSG", "^JKSE")] + \
+         [(k, f"{k}.JK") for k in WATCHLIST]
 
 UA = {"User-Agent": "Mozilla/5.0"}
 WIB = timezone(timedelta(hours=7))
@@ -21,6 +26,10 @@ def rp(x):
     return f"{x:,.0f}".replace(",", ".")
 
 
+def angka(x, desimal=0):
+    return rp(x) if desimal == 0 else f"{x:.{desimal}f}"
+
+
 def panah(p):
     return "🟢" if p >= 0 else "🔴"
 
@@ -28,7 +37,7 @@ def panah(p):
 def pilih_mode():
     m = os.environ.get("MODE", "").strip()
     if m in ("jam", "kalender", "ticker", "berita", "tips"):
-        return m                      # dipakai saat tes manual
+        return m
     mnt = sekarang.minute
     if mnt < 10:
         return "jam"
@@ -51,6 +60,66 @@ def yahoo(simbol):
     except Exception as e:
         print(f"Yahoo gagal {simbol}: {e}")
         return None
+
+
+def candle(simbol):
+    """Harga penutupan per 1 jam, ~1 bulan terakhir."""
+    try:
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{simbol}",
+            headers=UA, params={"interval": "1h", "range": "1mo"}, timeout=15)
+        q = r.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"]
+        return [c for c in q if c is not None]
+    except Exception as e:
+        print(f"Candle gagal {simbol}: {e}")
+        return []
+
+
+def rsi(closes, n=14):
+    """RSI metode Wilder."""
+    if len(closes) < n + 1:
+        return None
+    gain = loss = 0.0
+    for i in range(1, n + 1):
+        d = closes[i] - closes[i - 1]
+        gain += max(d, 0)
+        loss += max(-d, 0)
+    gain /= n
+    loss /= n
+    for i in range(n + 1, len(closes)):
+        d = closes[i] - closes[i - 1]
+        gain = (gain * (n - 1) + max(d, 0)) / n
+        loss = (loss * (n - 1) + max(-d, 0)) / n
+    if loss == 0:
+        return 100.0
+    return 100 - 100 / (1 + gain / loss)
+
+
+def zona(r):
+    if r is None:
+        return "n/a"
+    if r >= 70:
+        return "JENUH BELI"
+    if r <= 30:
+        return "JENUH JUAL"
+    return "netral"
+
+
+def kumpulkan():
+    """Harga, % harian, RSI, dan tren (vs rata-rata 20 candle) tiap instrumen."""
+    hasil = {}
+    for nama, simbol in PANTAU:
+        h = yahoo(simbol)
+        if not h:
+            hasil[nama] = None
+            continue
+        c = candle(simbol)
+        sma = sum(c[-20:]) / 20 if len(c) >= 20 else None
+        tren = ("di atas rata-rata 20 candle" if sma and h[0] >= sma
+                else "di bawah rata-rata 20 candle" if sma else "tren n/a")
+        hasil[nama] = {"harga": h[0], "persen": h[1],
+                       "rsi": rsi(c), "tren": tren}
+    return hasil
 
 
 def btc():
@@ -115,14 +184,58 @@ def baris_antam():
 
 
 # ---------- mode pesan ----------
+def analisa_ai(d):
+    baris_data = []
+    for nama, x in d.items():
+        if not x:
+            continue
+        r = x["rsi"]
+        rsi_txt = f"RSI(14,1 jam) {r:.0f} [{zona(r)}]" if r is not None else "RSI n/a"
+        baris_data.append(
+            f"{nama}: harga {x['harga']:.6g}, harian {x['persen']:+.2f}%, "
+            f"{rsi_txt}, {x['tren']}")
+    if not baris_data:
+        return None
+    prompt = (
+        "Kamu analis pasar. Pakai HANYA data di bawah, jangan mengarang angka, "
+        "berita, atau penyebab. RSI di atas 70 = jenuh beli, di bawah 30 = jenuh jual. "
+        "Tulis maksimal 9 baris, gaya gaul, pakai emoji, dengan susunan:\n"
+        "1) 'Suasana pasar:' ringkasan maks 2 kalimat.\n"
+        "2) 'Sinyal:' 3 instrumen paling menarik, tiap satu baris format "
+        "'NAMA — Bullish/Bearish/Netral: alasan maks 12 kata'.\n"
+        "3) 'Waspada:' 1 risiko dari data.\n"
+        "Ini analisis teknikal sederhana, bukan saran investasi.\n\nDATA:\n"
+        + "\n".join(baris_data))
+    return gemini(prompt, cari=False)
+
+
 def pesan_jam():
-    baris = [f"⏰ UPDATE {wib}", "", baris_btc(), baris_kurs(), baris_antam(),
-             "", baris_ihsg()]
+    d = kumpulkan()
+
+    def tampil(nama, awalan="", desimal=0):
+        x = d.get(nama)
+        if not x:
+            return "gagal diambil"
+        return (f"{awalan}{angka(x['harga'], desimal)} "
+                f"{panah(x['persen'])} {x['persen']:+.2f}%")
+
+    baris = [f"⏰ UPDATE {wib}", "", baris_btc(),
+             f"💵 USD/IDR: {tampil('USD/IDR', 'Rp')}",
+             f"💷 GBP/USD: {tampil('GBPUSD', '', 4)}",
+             baris_antam(), "", f"📈 IHSG: {tampil('IHSG')}"]
     for kode in WATCHLIST:
-        s = yahoo(f"{kode}.JK")
-        baris.append(f"• {kode}: Rp{rp(s[0])} {panah(s[1])} {s[1]:+.2f}%" if s
-                     else f"• {kode}: gagal diambil")
-    baris += ["", "ℹ️ Data otomatis, bisa tertunda. Bukan saran investasi."]
+        baris.append(f"• {kode}: {tampil(kode, 'Rp')}")
+
+    ekstrem = [f"{n} RSI {x['rsi']:.0f} ({zona(x['rsi'])})"
+               for n, x in d.items()
+               if x and x["rsi"] is not None and zona(x["rsi"]) != "netral"]
+    baris += ["", "🚨 Zona RSI: " +
+              ("; ".join(ekstrem) if ekstrem else "semua netral (30-70)")]
+
+    analisa = analisa_ai(d)
+    baris += ["", "🧠 ANALISA AI",
+              analisa if analisa else "gagal dibuat kali ini"]
+    baris += ["", "ℹ️ Data & analisa otomatis, bisa tertunda/keliru. Bukan saran investasi."]
     return "\n".join(baris)
 
 
